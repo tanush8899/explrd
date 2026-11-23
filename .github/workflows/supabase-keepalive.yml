@@ -1,11 +1,14 @@
-# Free-tier Supabase projects auto-pause after 7 days without database
-# activity, which takes the whole app (auth + data) down. This pings the
-# database every 3 days so the project never counts as idle.
+# Free-tier Supabase projects auto-pause when they see too little database
+# activity over a 7-day window, which takes the whole app (auth + data) down.
+# Supabase's docs say "a few user requests to the database each day" is what
+# keeps a project alive — a single ping every 3 days was NOT enough (the project
+# still paused on 2026-11-22). So this runs every 4 hours and sends several
+# queries per run.
 name: Supabase keep-alive
 
 on:
   schedule:
-    - cron: "17 9 */3 * *"
+    - cron: "17 */4 * * *"
   workflow_dispatch:
 
 jobs:
@@ -19,12 +22,17 @@ jobs:
     steps:
       - name: Query the database
         run: |
-          # Body is discarded so no row data lands in the public Actions log.
-          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 --retry 3 --retry-delay 10 \
-            -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
-            "$SUPABASE_URL/rest/v1/profiles?select=user_id&limit=1")
-          echo "Supabase responded with HTTP $code"
-          if [ "$code" != "200" ]; then
-            echo "::error::Keep-alive query failed (HTTP $code). The project may already be paused — restore it from the Supabase dashboard."
+          # Bodies are discarded so no row data lands in the public Actions log.
+          failed=0
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 --retry 3 --retry-delay 10 \
+              -H "apikey: $SUPABASE_PUBLISHABLE_KEY" \
+              "$SUPABASE_URL/rest/v1/profiles?select=user_id&limit=1&offset=$((i - 1))")
+            echo "Query $i: Supabase responded with HTTP $code"
+            [ "$code" = "200" ] || failed=1
+            sleep 5
+          done
+          if [ "$failed" != "0" ]; then
+            echo "::error::Keep-alive query failed. The project may already be paused — restore it from the Supabase dashboard."
             exit 1
           fi
